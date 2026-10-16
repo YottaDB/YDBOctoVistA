@@ -1,5 +1,5 @@
-%YDBOCTOVISTAM ; YDB/CJE/SMH - Octo-VistA SQL Mapper ;2026-10-16
- ;;1.14;YOTTADB OCTO VISTA UTILITIES;;Oct 16, 2026
+%YDBOCTOVISTAM ; YDB/CJE/SMH - Octo-VistA SQL Mapper ;2026-11-20
+ ;;1.15;YOTTADB OCTO VISTA UTILITIES;;Nov 20, 2026
  ;
  ; Copyright (c) 2019-2026 YottaDB LLC
  ;
@@ -25,12 +25,13 @@ MAPALL(PATH,OPTIONS)
  ;
  N DEBUG S DEBUG=$G(OPTIONS("Debug"))
  N EXTDATE S EXTDATE=$G(OPTIONS("ExternalDates"))
+ N IDXPATH S IDXPATH=$$IDXPATH(PATH)
  ;
  S U="^"
  ; Clean up SQLI mapping information
  ; Insert Keywords, Purge & Perform SQLI Mapping
  D KW,ALLF^DMSQF(1)
- N FILE,TABLEIEN,LINE,ERRORCOUNT,DDL
+ N FILE,TABLEIEN,LINE,ERRORCOUNT,DDL,IDX
  S ERRORCOUNT=0
  ; Use SQLI_TABLE file (#1.5215) to get table mappings
  S FILE="" F  S FILE=$O(^DMSQ("T","C",FILE))  Q:FILE']""  D
@@ -42,8 +43,14 @@ MAPALL(PATH,OPTIONS)
  ;
  open PATH:(newversion)
  use PATH
- D OUTPUT
+ D OUTPUT("DDL")
  close PATH
+ ;
+ ; CREATE INDEX statements go into their own file, as loading them builds AIM cross references over the data
+ open IDXPATH:(newversion)
+ use IDXPATH
+ D OUTPUT("IDX")
+ close IDXPATH
  QUIT
  ;
 MAPONE(PATH,FILE,OPTIONS) ; [Debug] Project one file only; to be used by developers only
@@ -52,9 +59,10 @@ MAPONE(PATH,FILE,OPTIONS) ; [Debug] Project one file only; to be used by develop
  I '$L($G(PATH)) W "Error: Path argument is invalid" QUIT
  N DEBUG S DEBUG=$G(OPTIONS("Debug"))
  N EXTDATE S EXTDATE=$G(OPTIONS("ExternalDates"))
+ N IDXPATH S IDXPATH=$$IDXPATH(PATH)
  ;
  S U="^"
- N TABLEIEN,LINE,ERRORCOUNT,DDL
+ N TABLEIEN,LINE,ERRORCOUNT,DDL,IDX
  S ERRORCOUNT=0
  ; Default to the question that will be asked in RUNONE^DMSQ
  N DIR S DIR("B")=FILE
@@ -68,8 +76,13 @@ MAPONE(PATH,FILE,OPTIONS) ; [Debug] Project one file only; to be used by develop
  ;
  open PATH:(newversion)
  use PATH
- D OUTPUT
+ D OUTPUT("DDL")
  close PATH
+ ;
+ open IDXPATH:(newversion)
+ use IDXPATH
+ D OUTPUT("IDX")
+ close IDXPATH
  QUIT
  ;
  ; Populate Keywords used by octo to SQLI
@@ -81,17 +94,24 @@ KW()
  I $D(ERR) W "Error adding keyword to FileMan: "_ERR,!
  QUIT
  ;
-OUTPUT(FILE)
- N I
- S I=""
- S FILE=$G(FILE)
- I FILE=+FILE F  S I=$O(DDL(FILE,I)) Q:I=""  W DDL(FILE,I),!
- E  F  S FILE=$O(DDL(FILE)) Q:FILE=""  F  S I=$O(DDL(FILE,I)) Q:I=""  W DDL(FILE,I),!
+ ; Write out all lines of the array named ARRAY ("DDL" or "IDX"), subscripted by (FILE,LINE)
+OUTPUT(ARRAY)
+ N FILE,I
+ S FILE=""
+ F  S FILE=$O(@ARRAY@(FILE)) Q:FILE=""  S I="" F  S I=$O(@ARRAY@(FILE,I)) Q:I=""  W @ARRAY@(FILE,I),!
  QUIT
+ ;
+ ; Path for the CREATE INDEX file: PATH with .sql (in any case) replaced by _indexes.sql
+IDXPATH(PATH)
+ I $$LOW^XLFSTR($E(PATH,$L(PATH)-3,$L(PATH)))=".sql" S PATH=$E(PATH,1,$L(PATH)-4)
+ QUIT PATH_"_indexes.sql"
  ;
 EXPORTONLY ; [Debug] Entry point for testing changes to MAPTABLE
  ; Prior to calling this, you need to manually call D KW^%YDBOCTOVISTAM,ALLF^DMSQF(1)
+ ; Leaves DDL and IDX (CREATE INDEX statements) defined for inspection
  N FILE,TABLEIEN,LINE,ERRORCOUNT
+ ; MAPINDEX appends to IDX, so empty it: a second call in the same process would repeat every statement
+ K IDX
  S ERRORCOUNT=0
  S FILE="" F  S FILE=$O(^DMSQ("T","C",FILE))  Q:FILE']""  D
  . S TABLEIEN=$O(^DMSQ("T","C",FILE,""))
@@ -103,7 +123,7 @@ EXPORTONLY ; [Debug] Entry point for testing changes to MAPTABLE
 MAPTABLE(TABLEIEN,SCHEMA,LINE)
  N ELEMENTIEN,COLUMNIEN,COLUMNTYPE,TABLENAME,COLUMNNAME,COLUMNSQLTYPE,KEY,DONE,PRIMARYKEYS,TABLEGLOBALLOCATION,QUOTE,DBLQUOTE
  N START,END,LOCATION,NOTNULL,PRIMARYKEYIEN,PIECE,EXTRACTSTART,EXTRACTEND,COLUMNGLOBAL,TABLEOPENGLOBAL,INDEX,KEYCOLUMNS
- N SQLCOLUMNNAME,SQLCOLUMNELEMENTIEN,SQLCOLUMNIEN,ORDER,ERROR,FMTYPE,FMFILE,FMFIELD,KEYCOLUMNNAMELC,KEYCOLUMNSO,ISSUBFILE
+ N SQLCOLUMNNAME,SQLCOLUMNELEMENTIEN,SQLCOLUMNIEN,ORDER,ERROR,FMTYPE,FMFILE,FMFIELD,KEYCOLUMNNAMELC,KEYCOLUMNSO,ISSUBFILE,EMITTED,ISCOMPUTED
  S SCHEMA=+$G(SCHEMA)
  ; Convience variables for escaped quotes
  S QUOTE=""""
@@ -180,7 +200,7 @@ MAPTABLE(TABLEIEN,SCHEMA,LINE)
  ; Loop through the table elements for Foreign Keys (F) and Columns (C)
  F COLUMNTYPE="F","C" D
  . S ELEMENTIEN="" F  S ELEMENTIEN=$O(^DMSQ("E","F",TABLEIEN,COLUMNTYPE,ELEMENTIEN))  Q:ELEMENTIEN=""  D
- . . S (ERROR,ISSUBFILE)=0
+ . . S (ERROR,ISSUBFILE,ISCOMPUTED)=0
  . . ; Don't process elements that are part of the primary key
  . . I $D(KEYCOLUMNS(ELEMENTIEN)) Q
  . . ;
@@ -269,6 +289,7 @@ MAPTABLE(TABLEIEN,SCHEMA,LINE)
  . . . . I +FMTYPE S ISSUBFILE=1 Q
  . . . . ; Computed fields need more logic to get the actual data
  . . . . I FMTYPE["C" D  Q
+ . . . . . S ISCOMPUTED=1 ; Octo cannot CREATE INDEX on an EXTRACT column; see MAPINDEX
  . . . . . I FMTYPE["Cm" S DDL(FILE,LINE)=DDL(FILE,LINE)_" EXTRACT ""$$COMPMUL^%YDBOCTOVISTAM("_FMFILE_","_FMFIELD
  . . . . . ; Add the first half of the EXTRACT command
  . . . . . E  S DDL(FILE,LINE)=DDL(FILE,LINE)_" EXTRACT ""$$COMPEXP^%YDBOCTOVISTAM("_FMFILE_","_FMFIELD
@@ -292,7 +313,7 @@ MAPTABLE(TABLEIEN,SCHEMA,LINE)
  . . ;
  . . ; kill line if there's an error or it's a subfile, otherwise, add ending comma and increment the line for the next column
  . . I ERROR!ISSUBFILE K DDL(FILE,LINE)
- . . E  S DDL(FILE,LINE)=DDL(FILE,LINE)_",",LINE=LINE+1
+ . . E  S DDL(FILE,LINE)=DDL(FILE,LINE)_",",LINE=LINE+1 S:'ISCOMPUTED EMITTED(COLUMNNAME)=""
  ;
  ; Remove comma from last column line
  S:$E(DDL(FILE,LINE-1),$L(DDL(FILE,LINE-1)))="," DDL(FILE,LINE-1)=$E(DDL(FILE,LINE-1),0,$L(DDL(FILE,LINE-1))-1)
@@ -314,6 +335,35 @@ MAPTABLE(TABLEIEN,SCHEMA,LINE)
  ; Add empty line so that we can see where one table ends and another starts
  S DDL(FILE,LINE)=""
  S LINE=LINE+1
+ ;
+ ; v1.15: CREATE INDEX statements for the SQLI index tables of this table
+ D MAPINDEX(TABLEIEN,TABLENAME)
+ QUIT
+ ;
+ ; Map the SQLI index tables of table TABLEIEN into CREATE INDEX statements in IDX(FILE,n)
+ ; SQLI projects each regular Fileman cross reference as an index table (see INDEX^DMSQF2),
+ ; whose MASTER TABLE field (#3) points to this table; ^DMSQ("T","E",TABLEIEN,IDXIEN) is its cross reference.
+ ; Uses KEYCOLUMNSO, EMITTED and SCHEMA from MAPTABLE.
+MAPINDEX(TABLEIEN,TABLENAME)
+ N IDXIEN,IDXNAME,PEI,ORDER,PI,CI,CEI,NAME,BASEKEYS,COLUMN,N
+ ; Names of this table's key columns
+ S ORDER="" F  S ORDER=$O(KEYCOLUMNSO(ORDER)) Q:ORDER=""  S BASEKEYS($O(KEYCOLUMNSO(ORDER,"")))=""
+ S N=$O(IDX(FILE,""),-1)
+ S IDXIEN="" F  S IDXIEN=$O(^DMSQ("T","E",TABLEIEN,IDXIEN)) Q:IDXIEN=""  D
+ . S IDXNAME=$P(^DMSQ("T",IDXIEN,0),U,1)
+ . ; The index table's key columns are this table's keys plus the indexed column (see PKI^DMSQF2)
+ . S COLUMN=""
+ . S PEI=$O(^DMSQ("E","F",IDXIEN,"P","")) Q:PEI=""
+ . S ORDER="" F  S ORDER=$O(^DMSQ("P","C",PEI,ORDER)) Q:ORDER=""  D
+ . . S PI=$O(^DMSQ("P","C",PEI,ORDER,"")) Q:PI=""
+ . . S CI=$P(^DMSQ("P",PI,0),U,2) Q:'CI
+ . . S CEI=$P(^DMSQ("C",CI,0),U,1) Q:'CEI
+ . . S NAME=$P(^DMSQ("E",CEI,0),U,1)
+ . . I '$D(BASEKEYS(NAME)) S COLUMN=NAME
+ . ; Skip if the indexed column was not emitted in CREATE TABLE (error, subfile), or is computed (EXTRACT)
+ . I COLUMN=""!'$D(EMITTED(COLUMN)) Q
+ . S N=N+1,IDX(FILE,N)="DROP INDEX IF EXISTS `"_IDXNAME_"`;"
+ . S N=N+1,IDX(FILE,N)="CREATE INDEX `"_IDXNAME_"` ON `"_$S(SCHEMA:"SQLI.",1:"")_TABLENAME_"` (`"_COLUMN_"`);"
  QUIT
  ;
 GETTYPE(ELEMENTIEN,COLUMNIEN)

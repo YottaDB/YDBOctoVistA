@@ -39,6 +39,34 @@ following example:
 YDB>S DUZ=.5,DIQUIET=1,DUZ(0)="@",O("ExternalDates")=1 D DT^DICRW,MAPALL^%YDBOCTOVISTAM("vista_ext_dates.sql",.O)
 ```
 
+## Indexes
+Both `MAPALL` and `MAPONE` also write a second file with `CREATE INDEX`
+statements for all Fileman old-style cross-references in the selected files.
+E.g. if your file name is `vista.sql`, the file containing the indexes is
+`vista_indexes.sql`.
+
+Here's a sample index:
+
+```
+DROP INDEX IF EXISTS `PATIENT_XB_NAME`;
+CREATE INDEX `PATIENT_XB_NAME` ON `PATIENT` (`NAME`);
+```
+
+*Indexes need Octo 2.0.0 or later.*
+
+If you want the indexes, load them AFTER you load the main SQL file, as the main file
+creates the tables to which the indexes refer. Indexes take a long time to build, and
+take up a lot of space. You may be better served by only creating indexes on tables you are
+interested in. If you load the main SQL file again, it drops and recreates the tables, which
+also drops their indexes, so load the index file again after it.
+
+> The indexes come from SQLI's index tables. SQLI projects only regular
+> (traditional) Fileman cross-references whose set logic ends in `DA)`. MUMPS,
+> trigger and other special cross-references aren't included, and neither are
+> new-style indexes defined in the INDEX file (#.11). If several cross-references
+> are on the same field (e.g. `B` and `C` on the .01), each one gets its own
+> `CREATE INDEX`, and Octo shares a single cross reference between them.
+
 ## Mapping a Single VistA File
 To map a single VistA FileMan File run the following command (shown with File 200)
 
@@ -52,7 +80,8 @@ File or Subfile Number:  (.11-9999999.9201): 200// <enter>
 This will create a file in the current directory named `vista200.sql` that can
 be used with Octo to generate a mapping between Octo/SQL and FileMan files. You
 can change the `vista200.sql` argument to another filename or complete file
-path if required.
+path if required. The file's indexes are written to `vista200_indexes.sql`
+(see [Indexes](#indexes)).
 
 ## Mapping the Lab Chemistry Data
 Lab Chemistry data in VistA does not live in a Fileman File, and Fileman cannot
